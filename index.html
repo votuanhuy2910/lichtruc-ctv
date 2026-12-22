@@ -234,6 +234,17 @@ kbd{font-size:12px;font-weight:600;line-height:1;font-family:inherit;color:var(-
 .tog input{margin-top:1px}
 .panel>header .quiet{min-height:40px;font-size:14px}
 
+.sync{font-size:14px;display:flex;gap:8px;align-items:flex-start}
+.sync::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--muted);flex:none;margin-top:6px}
+.sync.ok::before{background:var(--ok)}.sync.wait::before{background:var(--warn)}.sync.err::before{background:var(--bad)}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.two .quiet,.two .btn{padding:0 8px;justify-content:center;font-size:14px;width:100%}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--surface);color:var(--ink);padding:22px;width:min(440px,calc(100vw - 32px));box-shadow:var(--shadow)}
+dialog::backdrop{background:rgb(6 20 22/.6)}
+dialog form{display:grid;gap:12px}dialog h2{font-size:20px}
+dialog input{font:inherit;min-height:46px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--field);color:var(--ink);width:100%}
+dialog .act button{flex:1;justify-content:center}
+.err{color:var(--bad);font-size:14px;font-weight:600}
+
 .toast{position:fixed;left:50%;bottom:20px;transform:translate(-50%,12px);background:var(--ink);color:var(--surface);padding:12px 18px;border-radius:10px;font-weight:600;font-size:15px;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s cubic-bezier(.2,.8,.2,1);box-shadow:var(--shadow);max-width:calc(100vw - 32px)}
 .toast.on{opacity:1;transform:translate(-50%,0)}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -306,6 +317,14 @@ kbd{font-size:12px;font-weight:600;line-height:1;font-family:inherit;color:var(-
    <label class="tog" for="bal"><input type="checkbox" id="bal" name="bal"><span>Chia đều số ca trong tháng. Tắt thì máy chỉ bảo đảm ai có đăng ký cũng có ít nhất 1 ca.</span></label>
    <p class="hint">Đơn vị: ngày. Cách 2–3 ngày: Thứ 2 thì ca sau là Thứ 4 hoặc Thứ 5. Nghỉ 3 ngày: trực ngày cuối tháng trước thì sớm nhất ngày 3 trực lại.</p>
   </section>
+  <section>
+   <h2><svg class="i" aria-hidden="true"><use href="#i-dl"/></svg>Dữ liệu</h2>
+   <p class="sync" id="sync" role="status">Đang mở…</p>
+   <div class="two">
+    <button class="quiet" id="backup">Tải bản sao lưu</button>
+    <label class="file"><input type="file" id="restore" accept=".json,application/json" aria-label="Khôi phục từ bản sao lưu"><span class="btn">Khôi phục</span></label>
+   </div>
+  </section>
  </aside>
 
  <main class="work" id="work">
@@ -342,6 +361,23 @@ kbd{font-size:12px;font-weight:600;line-height:1;font-family:inherit;color:var(-
   </section>
  </main>
 </div>
+<dialog id="login" aria-labelledby="login-h">
+ <form>
+  <h2 id="login-h">Mở lịch trực</h2>
+  <label for="pw">Mật khẩu</label>
+  <input type="password" id="pw" autocomplete="current-password" required>
+  <p class="err" id="pwerr" role="alert"></p>
+  <div class="act"><button class="primary" type="submit">Mở lịch</button></div>
+ </form>
+</dialog>
+<dialog id="pick" aria-labelledby="pick-h">
+ <form method="dialog">
+  <h2 id="pick-h">Có hai bản lịch khác nhau</h2>
+  <p id="pick-t"></p>
+  <p class="hint">Bản không chọn sẽ được tải về máy thành file sao lưu.</p>
+  <div class="act"><button class="primary" value="cloud">Dùng bản trên mạng</button><button class="quiet" value="local">Dùng bản trên máy này</button></div>
+ </form>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script src="lib/xlsx.full.min.js"></script>
@@ -364,14 +400,114 @@ function sampleState(){
   return{people,sample:true,month:nm.getFullYear()+'-'+pad(nm.getMonth()+1),prev:[['','',''],['','','']],max:2,rest:3,gmin:2,gmax:3,bal:true,tpl:Array(21).fill(''),locks:Array(21).fill(false),cal:null,off:{},seed:1,tab:'week'};
 }
 let S;
-function load(){
-  let st=null;
-  try{st=JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){}
+function readLocal(){try{return JSON.parse(localStorage.getItem(KEY)||'null')}catch(e){return null}}
+function load(st){
   S=Object.assign(sampleState(),st||{});
   delete S.ov;delete S.ovMonth;
   if(!S.off||typeof S.off!=='object')S.off={};
 }
-function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+function save(){
+  try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}
+  if(!cloud||pack(S)===synced)return;
+  setMeta(true);setSync('wait','Đang lưu…');
+  clearTimeout(timer);timer=setTimeout(push,700);
+}
+
+/* ---------- lưu trên mạng (api/state.js) ----------
+   cloud  = đã nối được cơ sở dữ liệu; false thì chỉ lưu trong trình duyệt như trước
+   synced = nội dung lần cuối khớp với máy chủ; ver = số phiên bản trên máy chủ
+   META   = {v, dirty}: để lần mở sau biết máy này còn sửa đổi chưa gửi hay không */
+const META='lichTrucFanpage.sync',PW='lichTrucFanpage.pw';
+let cloud=false,synced='',ver=0,timer=0,busy=null,asking=false,lastPull=0;
+const pack=s=>{const {tab,...r}=s;return JSON.stringify(r)};
+const getMeta=()=>{try{return JSON.parse(localStorage.getItem(META)||'null')}catch(e){return null}};
+const setMeta=dirty=>{try{localStorage.setItem(META,JSON.stringify({v:ver,dirty}))}catch(e){}};
+function setSync(c,t){const e=$('sync');e.className='sync '+c;e.textContent=t}
+async function api(method,body){
+  const r=await fetch('api/state',{method,cache:'no-store',keepalive:!!body&&body.length<20000,headers:{'x-app-password':encodeURIComponent(localStorage.getItem(PW)||''),...(body?{'content-type':'application/json'}:{})},body});
+  const isJson=(r.headers.get('content-type')||'').includes('json');
+  return{status:r.status,j:isJson?await r.json():null};
+}
+function askPassword(msg){
+  return new Promise(done=>{
+    const d=$('login');$('pwerr').textContent=msg||'';$('pw').value='';
+    d.oncancel=e=>e.preventDefault();
+    d.querySelector('form').onsubmit=e=>{e.preventDefault();localStorage.setItem(PW,$('pw').value);d.close();done()};
+    if(!d.open)d.showModal();$('pw').focus();
+  });
+}
+// gọi API, hỏi lại mật khẩu cho tới khi đúng
+async function call(method,body){
+  let r=await api(method,body);
+  while(r.status===401){await askPassword(localStorage.getItem(PW)?'Mật khẩu chưa đúng, hãy nhập lại.':'');r=await api(method,body)}
+  return r;
+}
+function pick(text){
+  return new Promise(done=>{const d=$('pick');$('pick-t').textContent=text;d.oncancel=e=>e.preventDefault();d.onclose=()=>done(d.returnValue);d.showModal()});
+}
+function download(state,tag){
+  const a=document.createElement('a'),t=new Date();
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(state,null,1)],{type:'application/json'}));
+  a.download='lich-truc-sao-luu-'+(tag?tag+'-':'')+t.getFullYear()+pad(t.getMonth()+1)+pad(t.getDate())+'-'+pad(t.getHours())+pad(t.getMinutes())+'.json';
+  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+}
+const savedText=()=>'Đã lưu trên mạng lúc '+pad(new Date().getHours())+':'+pad(new Date().getMinutes());
+function useCloud(j){ver=j.version;const tab=S&&S.tab;load(j.data);if(tab)S.tab=tab;synced=pack(S);setMeta(false);setSync('ok',savedText());start()}
+async function resolve(j,text){
+  asking=true;
+  const c=await pick(text);asking=false;
+  if(c==='local'){download(j.data,'tren-mang');ver=j.version;synced='';save();return}
+  download(S,'tren-may');useCloud(j);
+}
+async function push(){
+  clearTimeout(timer);
+  if(busy||asking||!cloud)return;
+  const body=pack(S);if(body===synced)return;
+  busy=(async()=>{
+    try{
+      const {status,j}=await call('PUT',JSON.stringify({version:ver,data:JSON.parse(body)}));
+      if(status===200){ver=j.version;synced=body;const more=pack(S)!==synced;setMeta(more);if(!more)setSync('ok',savedText());return more}
+      if(status===409){if(j.data)await resolve(j,'Lịch trên mạng vừa được sửa ở nơi khác. Bạn muốn giữ bản nào?');return pack(S)!==synced}
+      throw Error(status);
+    }catch(e){setSync('err','Chưa lưu được lên mạng, sẽ tự thử lại. Sửa đổi vẫn còn trên máy này.');timer=setTimeout(push,15000)}
+  })();
+  const again=await busy;busy=null;if(again)push();
+}
+// quay lại cửa sổ thì lấy bản mới nếu nơi khác đã sửa
+async function pull(){
+  if(!cloud||busy||asking||document.hidden||Date.now()-lastPull<5000||pack(S)!==synced)return;
+  lastPull=Date.now();
+  try{const {status,j}=await api('GET');if(status===200&&j.data&&j.version!==ver&&!busy&&!asking&&pack(S)===synced){useCloud(j);toast('Đã cập nhật lịch mới từ mạng')}}catch(e){}
+}
+async function boot(){
+  const local=readLocal();load(local);
+  if(!location.protocol.startsWith('http')){setSync('','Chỉ lưu trong trình duyệt này.');start();return}
+  let r;
+  try{r=await call('GET')}catch(e){r={status:0}}
+  if(r.status!==200||!r.j){
+    // chưa cài đặt xong hoặc mất mạng: vẫn dùng được, dữ liệu nằm trong trình duyệt
+    const m=getMeta();
+    if(m){ver=m.v;cloud=true;synced=m.dirty?'':pack(S)}
+    if(r.status===503||r.status===404||r.status===200)setSync('wait','Chưa nối cơ sở dữ liệu'+(r.j&&r.j.missing?' (thiếu '+r.j.missing.join(', ')+')':'')+'. Lịch đang chỉ lưu trong trình duyệt này.');
+    else setSync('err','Không kết nối được. Đang dùng bản trên máy này.');
+    start();return;
+  }
+  cloud=true;const m=getMeta(),j=r.j;
+  if(!j.data){
+    // mạng còn trống: đưa lịch cũ lên; máy chưa có lịch thì chờ tới khi có sửa đổi
+    ver=0;start(true);
+    synced=local&&(!m||m.dirty||m.v>0)?'':pack(S);
+    if(synced){setMeta(false);setSync('ok','Đã kết nối. Trên mạng chưa có lịch nào.');save()}else{save();await push()}
+    return;
+  }
+  const same=local&&pack(S)===pack(Object.assign(sampleState(),j.data));
+  if(local&&!same&&(!m||m.dirty)){
+    ver=j.version;
+    if(m&&m.v===j.version){start(true);save();return}
+    start(true);await resolve(j,'Trình duyệt này đang có một bản lịch khác với bản trên mạng. Bạn muốn dùng bản nào?');return;
+  }
+  useCloud(j);
+}
 
 /* ---------- đọc dữ liệu A→J ---------- */
 function parseRows(rows){
@@ -749,10 +885,28 @@ $('file').addEventListener('change',async e=>{
 });
 $('usePaste').addEventListener('click',()=>{const t=$('paste').value;const rows=t.split(/\r?\n/).map(l=>l.split('\t').map(x=>x.replace(/^"|"$/g,'')));setPeople(parseRows(rows),'dữ liệu dán');$('paste').value=''});
 
-load();
-if(!S.tpl.some(Boolean))solveTemplate();
-if(!S.cal||S.cal.month!==S.month||S.cal.rows.length!==monthInfo().n)rebuild();
-render();
+$('backup').addEventListener('click',()=>{download(S);toast('Đã tải bản sao lưu')});
+$('restore').addEventListener('change',async e=>{
+  const f=e.target.files[0];e.target.value='';if(!f)return;
+  let d=null;try{d=JSON.parse(await f.text())}catch(_){}
+  const ok=d&&Array.isArray(d.people)&&d.people.every(p=>p&&p.id&&Array.isArray(p.av)&&p.av.length===7&&p.av.every(Array.isArray))&&Array.isArray(d.tpl)&&d.tpl.length===21&&/^\d{4}-\d{2}$/.test(d.month);
+  if(!ok){toast('File này không phải bản sao lưu lịch trực');return}
+  if(!confirm('Thay lịch hiện tại bằng bản sao lưu này?'))return;
+  load(d);start();toast('Đã khôi phục lịch');
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(cloud&&pack(S)!==synced)push()}else pull()});
+addEventListener('focus',pull);
+addEventListener('online',()=>push());
+addEventListener('beforeunload',e=>{if(cloud&&pack(S)!==synced){push();e.preventDefault()}});
+
+// quiet: vẽ mà chưa gửi lên mạng (đang chờ biết nên dùng bản nào)
+function start(quiet){
+  const c=cloud;if(quiet)cloud=false;
+  if(!S.tpl.some(Boolean))solveTemplate();
+  if(!S.cal||S.cal.month!==S.month||S.cal.rows.length!==monthInfo().n)rebuild();
+  render();cloud=c;
+}
+boot();
 }
 </script>
 </body>

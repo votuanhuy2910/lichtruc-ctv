@@ -1,0 +1,13 @@
+{
+  "name": "lichtruc-ctv",
+  "version": "1.0.0",
+  "description": "Lịch trực fanpage: xếp lịch cho cộng tác viên, lưu trên Neon",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
