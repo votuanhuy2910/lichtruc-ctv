@@ -370,6 +370,10 @@ dialog .act button{flex:1;justify-content:center}
   <div class="act"><button class="primary" type="submit">Mở lịch</button></div>
  </form>
 </dialog>
+<dialog id="hubonly" aria-labelledby="hub-h">
+ <h2 id="hub-h">Hãy mở Lịch trực từ UEH Admin Hub</h2>
+ <p>Lịch trực chỉ dành cho quản trị viên. Nếu bạn đang mở từ Hub, phiên đã hết hạn: hãy đóng tab rồi mở lại. Sửa đổi chưa gửi vẫn còn trên máy này.</p>
+</dialog>
 <dialog id="pick" aria-labelledby="pick-h">
  <form method="dialog">
   <h2 id="pick-h">Có hai bản lịch khác nhau</h2>
@@ -436,10 +440,12 @@ function askPassword(msg){
     if(!d.open)d.showModal();$('pw').focus();
   });
 }
+// chỉ cho vào qua Hub: dừng ở đây, không hiện bản lịch còn lưu trong trình duyệt
+function hubOnly(){const d=$('hubonly');d.oncancel=e=>e.preventDefault();if(!d.open)d.showModal();return new Promise(()=>{})}
 // gọi API, hỏi lại mật khẩu cho tới khi đúng
 async function call(method,body){
   let r=await api(method,body);
-  while(r.status===401){await askPassword(localStorage.getItem(PW)?'Mật khẩu chưa đúng, hãy nhập lại.':'');r=await api(method,body)}
+  while(r.status===401){if(r.j&&r.j.error==='hub')await hubOnly();await askPassword(localStorage.getItem(PW)?'Mật khẩu chưa đúng, hãy nhập lại.':'');r=await api(method,body)}
   return r;
 }
 function pick(text){

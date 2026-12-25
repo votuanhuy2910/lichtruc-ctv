@@ -1,9 +1,10 @@
 // Lưu toàn bộ lịch trực thành một bản ghi trên Neon.
 //   GET  -> { version, data }        data = null khi chưa có lịch nào
 //   PUT  { version, data }           chỉ ghi khi version còn khớp, lệch thì trả 409
-// Biến môi trường: DATABASE_URL (Vercel tự thêm khi nối Neon), APP_PASSWORD (bắt buộc).
+// Biến môi trường: DATABASE_URL (Vercel tự thêm khi nối Neon), APP_PASSWORD (bắt buộc, trừ khi HUB_ONLY=1).
 import { neon } from '@neondatabase/serverless';
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { HUB_ONLY, hubAuthed } from './_hub.js';
 
 const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
 const sql = url ? neon(url) : null;
@@ -22,6 +23,7 @@ function init() {
 
 const hash = s => createHash('sha256').update(s).digest();
 function authed(req) {
+  if (HUB_ONLY || !process.env.APP_PASSWORD) return false;
   let given = '';
   try { given = decodeURIComponent(String(req.headers['x-app-password'] || '')); } catch { /* sai định dạng = sai mật khẩu */ }
   return timingSafeEqual(hash(given), hash(process.env.APP_PASSWORD));
@@ -35,9 +37,13 @@ async function current() {
 export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   // Lịch có tên, email, MSSV: thiếu mật khẩu thì không mở, thay vì cho xem tự do.
-  const missing = [!sql && 'DATABASE_URL', !process.env.APP_PASSWORD && 'APP_PASSWORD'].filter(Boolean);
+  const missing = [!sql && 'DATABASE_URL', !HUB_ONLY && !process.env.APP_PASSWORD && 'APP_PASSWORD'].filter(Boolean);
   if (missing.length) return res.status(503).json({ error: 'setup', missing });
-  if (!authed(req)) return res.status(401).json({ error: 'password' });
+  if (!authed(req)) {
+    let ok;
+    try { ok = await hubAuthed(req); } catch (e) { console.error(e); return res.status(502).json({ error: 'hub-down' }); }
+    if (!ok) return res.status(401).json({ error: HUB_ONLY ? 'hub' : 'password' });
+  }
   try {
     await init();
     if (req.method === 'GET') return res.status(200).json(await current());
